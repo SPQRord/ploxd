@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>2D Minecraft</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            font-family: 'Courier New', monospace;
+        }
+
+        body {
+            background: #1a1a1a;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            color: white;
+        }
+
+        #gameContainer {
+            position: relative;
+            border: 2px solid #333;
+            background: #7EC0EE; /* Sky blue (Minecraft sky) */
+        }
+
+        #gameCanvas {
+            display: block;
+        }
+
+        #inventory {
+            position: absolute;
+            bottom: 10px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            gap: 5px;
+            padding: 8px;
+            background: rgba(0,0,0,0.7);
+            border: 2px solid #666;
+            border-radius: 4px;
+        }
+
+        .inventory-slot {
+            width: 40px;
+            height: 40px;
+            border: 2px solid #666;
+            background: rgba(100,100,100,0.5);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+        }
+
+        .inventory-slot.active {
+            border-color: #ffff00;
+            background: rgba(150,150,0,0.5);
+        }
+
+        .block-preview {
+            width: 30px;
+            height: 30px;
+        }
+
+        #controls {
+            margin-top: 20px;
+            font-size: 14px;
+            line-height: 1.5;
+            background: rgba(0,0,0,0.5);
+            padding: 10px;
+            border-radius: 4px;
+        }
+
+        #crosshair {
+            position: absolute;
+            width: 10px;
+            height: 10px;
+            border: 1px solid white;
+            transform: translate(-50%, -50%);
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+    <div id="gameContainer">
+        <canvas id="gameCanvas" width="800" height="600"></canvas>
+        <div id="crosshair"></div>
+        <div id="inventory"></div>
+    </div>
+    <div id="controls">
+        Controls: WASD = Move | Left Click = Mine | Right Click = Place | 1-9 = Select Block | Mouse = Aim
+    </div>
+
+    <script>
+        // Game Constants
+        const BLOCK_SIZE = 32;
+        const WORLD_WIDTH = 50;
+        const WORLD_HEIGHT = 30;
+        const PLAYER_SPEED = 5;
+        const GRAVITY = 0.8;
+        const JUMP_FORCE = 15;
+
+        // Game Objects
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const inventoryEl = document.getElementById('inventory');
+        const crosshairEl = document.getElementById('crosshair');
+
+        // Block Types (Minecraft-inspired)
+        const BLOCK_TYPES = {
+            air: { id: 0, color: 'transparent', solid: false },
+            grass: { id: 1, color: '#7CFC00', solid: true },
+            dirt: { id: 2, color: '#8B4513', solid: true },
+            stone: { id: 3, color: '#808080', solid: true },
+            wood: { id: 4, color: '#8B4513', solid: true, variant: '#A0522D' },
+            leaves: { id: 5, color: '#32CD32', solid: true },
+            sand: { id: 6, color: '#F4D35E', solid: true },
+            water: { id: 7, color: '#4169E1', solid: false, alpha: 0.7 },
+            bedrock: { id: 8, color: '#2F4F4F', solid: true, unbreakable: true }
+        };
+
+        // Game State
+        const gameState = {
+            world: Array(WORLD_HEIGHT).fill().map(() => Array(WORLD_WIDTH).fill(0)),
+            player: {
+                x: canvas.width / 2,
+                y: canvas.height / 2,
+                width: 20,
+                height: 40,
+                velocityX: 0,
+                velocityY: 0,
+                onGround: false,
+                direction: 'right'
+            },
+            inventory: [1, 2, 3, 4, 5, 6, 7, 0, 0], // Default blocks (grass, dirt, stone, wood, leaves, sand, water, air, air)
+            selectedSlot: 0,
+            camera: { x: 0, y: 0 },
+            mouse: { x: 0, y: 0, down: false, rightDown: false },
+            keys: {}
+        };
+
+        // Generate Procedural World (Minecraft-style terrain)
+        function generateWorld() {
+            // Base layer (bedrock)
+            for (let x = 0; x < WORLD_WIDTH; x++) {
+                gameState.world[WORLD_HEIGHT - 1][x] = 8; // Bedrock
+            }
+
+            // Generate terrain with perlin-like noise (simplified)
+            for (let x = 0; x < WORLD_WIDTH; x++) {
+                // Random height for natural terrain
+                const groundHeight = 5 + Math.floor(Math.sin(x * 0.2) * 3 + Math.random() * 4);
+                
+                // Dirt layer
+                for (let y = WORLD_HEIGHT - 2; y > WORLD_HEIGHT - groundHeight - 3; y--) {
+                    gameState.world[y][x] = 2; // Dirt
+                }
+                
+                // Grass top layer
+                gameState.world[WORLD_HEIGHT - groundHeight - 3][x] = 1; // Grass
+
+                // Stone below dirt
+                for (let y = WORLD_HEIGHT - groundHeight - 4; y > WORLD_HEIGHT - 15; y--) {
+                    gameState.world[y][x] = 3; // Stone
+                }
+
+                // Generate trees (10% chance per column)
+                if (Math.random() < 0.1 && gameState.world[WORLD_HEIGHT - groundHeight - 4][x] === 0) {
+                    const treeHeight = 4 + Math.floor(Math.random() * 3);
+                    // Tree trunk
+                    for (let y = WORLD_HEIGHT - groundHeight - 3; y > WORLD_HEIGHT - groundHeight - 3 - treeHeight; y--) {
+                        if (y >= 0) gameState.world[y][x] = 4; // Wood
+                    }
+                    // Tree leaves (3x3 crown)
+                    const crownY = WORLD_HEIGHT - groundHeight - 3 - treeHeight;
+                    for (let dy = -1; dy <= 1; dy++) {
+                        for (let dx = -1; dx <= 1; dx++) {
+                            const ty = crownY + dy;
+                            const tx = x + dx;
+                            if (ty >= 0 && tx >= 0 && tx < WORLD_WIDTH) {
+                                gameState.world[ty][tx] = 5; // Leaves
+                            }
+                        }
+                    }
+                }
+
+                // Generate sand (near "water" areas)
+                if (Math.random() < 0.05) {
+                    for (let y = WORLD_HEIGHT - groundHeight - 3; y < WORLD_HEIGHT - groundHeight; y++) {
+                        if (y < WORLD_HEIGHT && y >= 0) gameState.world[y][x] = 6; // Sand
+                    }
+                }
+
+                // Generate water pools
+                if (Math.random() < 0.03) {
+                    const poolSize = 2 + Math.floor(Math.random() * 4);
+                    for (let dx = -poolSize; dx <= poolSize; dx++) {
+                        const tx = x + dx;
+                        if (tx >= 0 && tx < WORLD_WIDTH) {
+                            gameState.world[WORLD_HEIGHT - groundHeight - 2][tx] = 7; // Water
+                        }
+                    }
+                }
+            }
+        }
+
+        // Initialize Inventory UI
+        function initInventory() {
+            inventoryEl.innerHTML = '';
+            gameState.inventory.forEach((blockId, index) => {
+                const slot = document.createElement('div');
+                slot.className = `inventory-slot ${index === gameState.selectedSlot ? 'active' : ''}`;
+                slot.dataset.slot = index;
+                
+                const preview = document.createElement('div');
+                preview.className = 'block-preview';
+                preview.style.backgroundColor = BLOCK_TYPES[Object.keys(BLOCK_TYPES).find(key => BLOCK_TYPES[key].id === blockId)].color;
+                
+                slot.appendChild(preview);
+                inventoryEl.appendChild(slot);
+
+                // Slot click handler
+                slot.addEventListener('click', () => {
+                    gameState.selectedSlot = index;
+                    updateInventoryUI();
+                });
+            });
+        }
+
+        // Update Inventory UI
+        function updateInventoryUI() {
+            document.querySelectorAll('.inventory-slot').forEach((slot, index) => {
+                slot.classList.toggle('active', index === gameState.selectedSlot);
+            });
+        }
+
+        // Get Block at Screen Position
+        function getBlockAtScreenPos(screenX, screenY) {
+            const worldX = Math.floor((screenX + gameState.camera.x) / BLOCK_SIZE);
+            const worldY = Math.floor((screenY + gameState.camera.y) / BLOCK_SIZE);
+            
+            if (worldX >= 0 && worldX < WORLD_WIDTH && worldY >= 0 && worldY < WORLD_HEIGHT) {
+                return {
+                    x: worldX,
+                    y: worldY,
+                    id: gameState.world[worldY][worldX]
+                };
+            }
+            return null;
+        }
+
+        // Draw Block
+        function drawBlock(x, y, blockId) {
+            const block = BLOCK_TYPES[Object.keys(BLOCK_TYPES).find(key => BLOCK_TYPES[key].id === blockId)];
+            if (block.id === 0) return; // Skip air
+
+            // Calculate screen position (account for camera)
+            const screenX = x * BLOCK_SIZE - gameState.camera.x;
+            const screenY = y * BLOCK_SIZE - gameState.camera.y;
+
+            // Draw block
+            ctx.save();
+            if (block.alpha) ctx.globalAlpha = block.alpha;
+            
+            ctx.fillStyle = block.color;
+            ctx.fillRect(screenX, screenY, BLOCK_SIZE, BLOCK_SIZE);
+            
+            // Add texture detail (Minecraft-style shading)
+            ctx.strokeStyle = '#00000030';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(screenX, screenY, BLOCK_SIZE, BLOCK_SIZE);
+            
+            // Add variant color for wood/other blocks
+            if (block.variant) {
+                ctx.fillStyle = block.variant;
+                ctx.fillRect(screenX + 4, screenY + 4, BLOCK_SIZE - 8, BLOCK_SIZE - 8);
+            }
+            
+            ctx.restore();
+        }
+
+        // Draw Player
+        function drawPlayer() {
+            ctx.fillStyle = '#FF5555'; // Player color (red)
+            ctx.fillRect(
+                gameState.player.x - gameState.camera.x,
+                gameState.player.y - gameState.camera.y,
+                gameState.player.width,
+                gameState.player.height
+            );
+            
+            // Player face (simple eyes)
+            ctx.fillStyle = 'white';
+            const eyeOffset = gameState.player.direction === 'right' ? 15 : 5;
+            ctx.fillRect(
+                gameState.player.x - gameState.camera.x + eyeOffset,
+                gameState.player.y - gameState.camera.y + 10,
+                4, 4
+            );
+        }
+
+        // Draw World
+        function drawWorld() {
+            // Calculate visible area
+            const startX = Math.max(0, Math.floor(gameState.camera.x / BLOCK_SIZE));
+            const endX = Math.min(WORLD_WIDTH, Math.floor((gameState.camera.x + canvas.width) / BLOCK_SIZE) + 1);
+            const startY = Math.max(0, Math.floor(gameState.camera.y / BLOCK_SIZE));
+            const endY = Math.min(WORLD_HEIGHT, Math.floor((gameState.camera.y + canvas.height) / BLOCK_SIZE) + 1);
+
+            // Draw blocks
+            for (let y = startY; y < endY; y++) {
+                for (let x = startX; x < endX; x++) {
+                    drawBlock(x, y, gameState.world[y][x]);
+                }
+            }
+        }
+
+        // Check Collision
+        function checkCollision(x, y, width, height) {
+            const startX = Math.floor(x / BLOCK_SIZE);
+            const endX = Math.floor((x + width) / BLOCK_SIZE);
+            const startY = Math.floor(y / BLOCK_SIZE);
+            const endY = Math.floor((y + height) / BLOCK_SIZE);
+
+            for (let yy = startY; yy <= endY; yy++) {
+                for (let xx = startX; xx <= endX; xx++) {
+                    if (xx >= 0 && xx < WORLD_WIDTH && yy >= 0 && yy < WORLD_HEIGHT) {
+                        const blockId = gameState.world[yy][xx];
+                        const block = BLOCK_TYPES[Object.keys(BLOCK_TYPES).find(key => BLOCK_TYPES[key].id === blockId)];
+                        if (block.solid) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
+        // Update Player Movement
+        function updatePlayer() {
+            // Horizontal movement (WASD)
+            gameState.player.velocityX = 0;
+            if (gameState.keys['w'] || gameState.keys['W'] || gameState.keys['ArrowUp']) gameState.player.velocityY = -PLAYER_SPEED; // Debug fly up
+            if (gameState.keys['s'] || gameState.keys['S'] || gameState.keys['ArrowDown']) gameState.player.velocityY = PLAYER_SPEED; // Debug fly down
+            if (gameState.keys['a'] || gameState.keys['A'] || gameState.keys['ArrowLeft']) {
+                gameState.player.velocityX = -PLAYER_SPEED;
+                gameState.player.direction = 'left';
+            }
+            if (gameState.keys['d'] || gameState.keys['D'] || gameState.keys['ArrowRight']) {
+                gameState.player.velocityX = PLAYER_SPEED;
+                gameState.player.direction = 'right';
+            }
+
+            // Apply gravity (only if not flying)
+            if (!(gameState.keys['w'] || gameState.keys['W'] || gameState.keys['s'] || gameState.keys['S'])) {
+                gameState.player.velocityY += GRAVITY;
+            }
+
+            // Jump (Space)
+            if (gameState.keys[' '] && gameState.player.onGround) {
+                gameState.player.velocityY = -JUMP_FORCE;
+                gameState.player.onGround = false;
+            }
+
+            // Horizontal collision check
+            const newX = gameState.player.x + gameState.player.velocityX;
+            if (!checkCollision(newX, gameState.player.y, gameState.player.width, gameState.player.height)) {
+                gameState.player.x = newX;
+            }
+
+            // Vertical collision check
+            const newY = gameState.player.y + gameState.player.velocityY;
+            if (!checkCollision(gameState.player.x, newY, gameState.player.width, gameState.player.height)) {
+                gameState.player.y = newY;
+                gameState.player.onGround = false;
+            } else {
+                // Landed on ground
+                if (gameState.player.velocityY > 0) {
+                    gameState.player.onGround = true;
+                }
+                gameState.player.velocityY = 0;
+            }
+
+            // Update camera (follow player)
+            gameState.camera.x = gameState.player.x - canvas.width / 2;
+            gameState.camera.y = gameState.player.y - canvas.height / 2;
+
+            // Keep camera within world bounds
+            gameState.camera.x = Math.max(0, Math.min(gameState.camera.x, WORLD_WIDTH * BLOCK_SIZE - canvas.width));
+            gameState.camera.y = Math.max(0, Math.min(gameState.camera.y, WORLD_HEIGHT * BLOCK_SIZE - canvas.height));
+        }
+
+        // Handle Mouse Input
+        function handleMouseInput() {
+            // Update crosshair position
+            crosshairEl.style.left = `${gameState.mouse.x}px`;
+            crosshairEl.style.top = `${gameState.mouse.y}px`;
+
+            // Mine block (left click)
+            if (gameState.mouse.down) {
+                const block = getBlockAtScreenPos(gameState.mouse.x, gameState.mouse.y);
+                if (block) {
+                    const blockData = BLOCK_TYPES[Object.keys(BLOCK_TYPES).find(key => BLOCK_TYPES[key].id === block.id)];
+                    if (!blockData.unbreakable) {
+                        gameState.world[block.y][block.x] = 0; // Replace with air
+                    }
+                }
+                gameState.mouse.down = false; // Prevent continuous mining
+            }
+
+            // Place block (right click)
+            if (gameState.mouse.rightDown) {
+                const block = getBlockAtScreenPos(gameState.mouse.x, gameState.mouse.y);
+                if (block) {
+                    // Place block in the selected slot (avoid placing on solid blocks)
+                    const selectedBlockId = gameState.inventory[gameState.selectedSlot];
+                    const selectedBlock = BLOCK_TYPES[Object.keys(BLOCK_TYPES).find(key => BLOCK_TYPES[key].id === selectedBlockId)];
+                    
+                    // Only place if target is air and selected block is solid
+                    if (gameState.world[block.y][block.x] === 0 && selectedBlock.solid) {
+                        gameState.world[block.y][block.x] = selectedBlockId;
+                    }
+                }
+                gameState.mouse.rightDown = false; // Prevent continuous placing
+            }
+        }
+
+        // Game Loop
+        function gameLoop() {
+            // Clear canvas
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // Update game state
+            updatePlayer();
+            handleMouseInput();
+
+            // Draw everything
+            drawWorld();
+            drawPlayer();
+
+            // Repeat loop
+            requestAnimationFrame(gameLoop);
+        }
+
+        // Event Listeners
+        // Keyboard input
+        window.addEventListener('keydown', (e) => {
+            gameState.keys[e.key] = true;
+            
+            // Number keys for inventory slots (1-9)
+            if (e.key >= 1 && e.key <= 9) {
+                gameState.selectedSlot = parseInt(e.key) - 1;
+                updateInventoryUI();
+            }
+        });
+
+        window.addEventListener('keyup', (e) => {
+            gameState.keys[e.key] = false;
+        });
+
+        // Mouse input
+        canvas.addEventListener('mousemove', (e) => {
+            const rect = canvas.getBoundingClientRect();
+            gameState.mouse.x = e.clientX - rect.left;
+            gameState.mouse.y = e.clientY - rect.top;
+        });
+
+        canvas.addEventListener('mousedown', (e) => {
+            if (e.button === 0) gameState.mouse.down = true; // Left click (mine)
+            if (e.button === 2) gameState.mouse.rightDown = true; // Right click (place)
+            e.preventDefault(); // Prevent context menu
+        });
+
+        // Prevent context menu on right click
+        canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+        // Initialize game
+        generateWorld();
+        initInventory();
+        gameLoop();
+    </script>
+</body>
+</html>
